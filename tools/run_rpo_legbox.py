@@ -21,6 +21,7 @@ def main() -> None:
     ap.add_argument("--iterations", type=int, required=True)
     ap.add_argument("--ckpt-every", type=int, required=True)
     ap.add_argument("--ckpt-at", default="")
+    ap.add_argument("--resume", type=Path, default=None)
     args = ap.parse_args()
 
     base = json.loads(BASE.read_text())
@@ -41,6 +42,8 @@ def main() -> None:
     ]
     if args.ckpt_at:
         cmd += ["--ckpt_at", args.ckpt_at]
+    if args.resume is not None:
+        cmd += ["--resume", str(args.resume)]
     for key, value in base.items():
         if key in skip:
             continue
