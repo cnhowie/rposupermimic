@@ -295,7 +295,7 @@
                 <body name="left_ankle_roll_link">
                   <inertial pos="0.0145428 0.00284825 -0.0290861" quat="-0.0973745 0.717981 -0.130395 0.676771" mass="0.335177" diaginertia="0.000596713 0.000537554 0.000131913"/>
                   <joint name="left_ankle_roll_joint" class="leg_joint_param" pos="0 0 0" axis="1 0 0" range="-0.5 0.5" frictionloss="0.05"/>
-                  <geom name="left_ankle_roll_link_collision_0" type="mesh" conaffinity="1" rgba="0.898039 0.917647 0.929412 1" mesh="left_ankle_roll_link"/>
+                  <geom name="left_ankle_roll_link_collision_0" type="mesh" priority="1" conaffinity="1" rgba="0.898039 0.917647 0.929412 1" mesh="left_ankle_roll_link"/>
                 </body>
               </body>
             </body>
@@ -327,7 +327,7 @@
                 <body name="right_ankle_roll_link">
                   <inertial pos="0.0145428 -0.00284825 -0.0290861" quat="0.097385 0.717982 0.130389 0.676769" mass="0.335177" diaginertia="0.000596714 0.000537553 0.000131914"/>
                   <joint name="right_ankle_roll_joint" class="leg_joint_param" pos="0 0 0" axis="1 0 0" range="-0.5 0.5" frictionloss="0.05"/>
-                  <geom name="right_ankle_roll_link_collision_0" type="mesh" conaffinity="1" rgba="0.898039 0.917647 0.929412 1" mesh="right_ankle_roll_link"/>
+                  <geom name="right_ankle_roll_link_collision_0" type="mesh" priority="1" conaffinity="1" rgba="0.898039 0.917647 0.929412 1" mesh="right_ankle_roll_link"/>
                 </body>
               </body>
             </body>
