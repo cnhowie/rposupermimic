@@ -70,7 +70,8 @@ parser.add_argument("--wrist_payload", type=float, default=2.0,
 parser.add_argument("--payload_p0", type=float, default=0.25, help="--wrist_payload: share of envs without payload")
 parser.add_argument("--dr_kp", type=str, default="", help="lo,hi: per-joint PD stiffness scale, once per env ('' = off)")
 parser.add_argument("--dr_kd", type=str, default="", help="lo,hi: per-joint PD damping scale (with --dr_kp; '' = as --dr_kp)")
-parser.add_argument("--dr_solref", type=str, default="0.01,0.03", help="lo,hi: contact solref time constant of the robot geoms, once per env ('' = off)")
+parser.add_argument("--dr_solref", type=str, default=None,
+                    help="lo,hi: contact solref override (default: robot profile or 0.01,0.03, '' = no override)")
 parser.add_argument("--dr_dampratio", type=str, default="1,1", help="lo,hi: its damping ratio (with --dr_solref)")
 parser.add_argument("--dr_armature", type=str, default="0.8,1.2", help="lo,hi: per-joint rotor armature scale, once per env ('' = off)")
 parser.add_argument("--dr_damping", type=str, default="0.8,1.2", help="lo,hi: per-joint passive damping scale, once per env ('' = off)")
@@ -248,9 +249,11 @@ networks.AMP_DTYPE = torch.bfloat16 if args.amp == "bf16" else None
 dev = "cuda:0"
 ldev = "cuda:1" if args.pipeline else dev  # the policy learner's GPU
 os.makedirs(args.log_dir, exist_ok=True)
+robot = get_robot(args.robot)
+if args.dr_solref is None and robot.dr.solref_geoms is None:
+    args.dr_solref = "0.01,0.03"
 json.dump(vars(args), open(os.path.join(args.log_dir, "args.json"), "w"), indent=2)
 
-robot = get_robot(args.robot)
 if args.wrist_payload > 0:
     robot = dataclasses.replace(robot, dr=dataclasses.replace(robot.dr, wrist_payload=args.wrist_payload,
                                                               payload_p0=args.payload_p0))
@@ -260,7 +263,8 @@ if args.dr_kp:
     _groups = len(robot.robot_cfg().articulation.actuators)  # mjlab actuator groups; gains drawn per joint within each
     _dr["pd_gain_scale"] = ((tuple(range(_groups)), _rng(args.dr_kp), _rng(args.dr_kd or args.dr_kp)),)
 if args.dr_solref:
-    _dr.update(solref_geoms=".*_collision", solref_timeconst=_rng(args.dr_solref), solref_dampratio=_rng(args.dr_dampratio))
+    _dr.update(solref_geoms=robot.dr.solref_geoms or ".*_collision",
+               solref_timeconst=_rng(args.dr_solref), solref_dampratio=_rng(args.dr_dampratio))
 if args.dr_armature:
     _dr["armature_range"] = _rng(args.dr_armature)
 if args.dr_damping:
@@ -608,7 +612,7 @@ def set_requires_grad(m: nn.Module, flag: bool):
 
 
 # ------------------------------------------------------------------------------------------------
-mirror = Mirror(robot, layout.slices, dev) if args.wm_mirror > 0 else None
+mirror = Mirror(robot, layout, dev) if args.wm_mirror > 0 else None
 
 
 def _mirror_windows(w: dict, n: int) -> dict:
@@ -990,15 +994,17 @@ obs_hist = torch.zeros(args.num_envs, Hh, mdp.obs_dim, device=dev)
 
 
 CG = {"calls": 0}  # the collection step: static tensors and the graph
+use_collection_graph = env.supports_collection_graph
+if not use_collection_graph:
+    print("collection: using full simulator resets outside the CUDA graph", flush=True)
 
 
 @torch.no_grad()
-def _collect_core():
-    """One collection step incl. the episode ends (bin statistics, masked resets), on the static tensors of CG (the
-    body of the collection graph)."""
+def _collect_core(graphed: bool = True):
+    """Collect a transition and finish any episodes."""
     o = env.observe()
     fresh = env.ep_step == 0
-    oh = CG["obs_hist"]
+    oh = CG["obs_hist"] if graphed else obs_hist
     oh_new = torch.where(fresh[:, None, None], o.unsqueeze(1).expand_as(oh), torch.cat((oh[:, 1:], o.unsqueeze(1)), 1))
     g = motion.goal(env.f, K)
     pi.obs_norm.update(o)
@@ -1006,19 +1012,32 @@ def _collect_core():
     a = pi(oh_new, g)
     a = torch.clamp(a + args.action_noise * torch.randn_like(a), -20, 20)
     out = env.step_core(a)
-    buffer.add_device(out)
+    if graphed:
+        buffer.add_device(out)
+    else:
+        buffer.add(out)
     S0, S1 = unflatten_state(out["s"]), unflatten_state(out["s1"])
     wm_in, wm_out, wm_inc = wm_norm_data_c(S0, S1, out["a"], out["a_prev"], out["xi"])
     wm.in_norm.update(wm_in)
     wm.out_norm.update(wm_out)
     wm.inc_norm.update(wm_inc)
     oh.copy_(oh_new)
-    # the simulator wrapper rebinds these per step: copy them back into the static tensors the graph reads
-    CG["f"].copy_(env.f), CG["ep_step"].copy_(env.ep_step), CG["a_prev"].copy_(env.a_prev)
-    env.f, env.ep_step, env.a_prev = CG["f"], CG["ep_step"], CG["a_prev"]
     core = {"done": out["done"], "term": out["term"], "f": out["f"], "r_mean": out["r"].mean() / 0.1}
     if ALLOC is not None:
         ALLOC.observe(out["f"], out["r"], out["term"])
+    if not graphed:
+        out = env.step_tail(out)
+        empty = out["r"][:0]
+        core.update(
+            ep_len=out.get("ep_len", empty).mean(),
+            ep_ret=out.get("ep_ret_norm", empty).mean(),
+            term_sum=out["term"].float().sum(),
+            done_sum=out["done"].float().sum(),
+        )
+        return core
+    # The simulator rebinds these per step. Restore the static tensors read by the graph.
+    CG["f"].copy_(env.f), CG["ep_step"].copy_(env.ep_step), CG["a_prev"].copy_(env.a_prev)
+    env.f, env.ep_step, env.a_prev = CG["f"], CG["ep_step"], CG["a_prev"]
     out = env.step_tail_masked(out)  # writes f, ep_step, a_prev in place
     n = out["n_done"]
     nan = torch.full((), float("nan"), device=dev)
@@ -1076,7 +1095,7 @@ def collect_graphed_step():
 def collect(n_steps: int, stats: dict):
     global sim_steps
     for _ in range(n_steps):
-        core = collect_graphed_step()
+        core = collect_graphed_step() if use_collection_graph else _collect_core(graphed=False)
         sim_steps += args.num_envs
         stats["r"].append(core["r_mean"].clone())
         # every step appends; steps without an ended episode carry NaN means (skipped in the log)
@@ -1084,7 +1103,6 @@ def collect(n_steps: int, stats: dict):
             stats[k_s].append(core[k_c].clone())
 
 
-assert not env.push_enabled, "the collection graph: no pushes"
 # the replay buffer keeps its fill level on the device, so the captured sampling follows it: capture at once
 buffer.use_device_ptr(device_size=True)
 

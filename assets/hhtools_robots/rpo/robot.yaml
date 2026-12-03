@@ -1,0 +1,107 @@
+# G1 to RPO Newton IK target. The wrist slot tracks elbow_yaw_link; RPO has no separate wrist.
+# HHT infers segment scales from the zero-pose calibration and enforces URDF joint limits.
+name: rpo
+display_name: RoboParty RPO
+urdf: rpo.urdf
+mesh_search_paths:
+- meshes
+length_scale: 1.0
+up_axis: Z
+forward_axis: X
+dof_order:
+- left_thigh_yaw_joint
+- left_thigh_roll_joint
+- left_thigh_pitch_joint
+- left_knee_joint
+- left_ankle_pitch_joint
+- left_ankle_roll_joint
+- right_thigh_yaw_joint
+- right_thigh_roll_joint
+- right_thigh_pitch_joint
+- right_knee_joint
+- right_ankle_pitch_joint
+- right_ankle_roll_joint
+- torso_joint
+- left_arm_pitch_joint
+- left_arm_roll_joint
+- left_arm_yaw_joint
+- left_elbow_pitch_joint
+- left_elbow_yaw_joint
+- right_arm_pitch_joint
+- right_arm_roll_joint
+- right_arm_yaw_joint
+- right_elbow_pitch_joint
+- right_elbow_yaw_joint
+ik_map:
+  hips: base_link
+  chest: torso_link
+  left_shoulder: left_arm_roll_link
+  left_elbow: left_elbow_pitch_link
+  left_wrist: left_elbow_yaw_link
+  left_hip: left_thigh_roll_link
+  left_knee: left_knee_link
+  left_ankle: left_ankle_roll_link
+  right_shoulder: right_arm_roll_link
+  right_elbow: right_elbow_pitch_link
+  right_wrist: right_elbow_yaw_link
+  right_hip: right_thigh_roll_link
+  right_knee: right_knee_link
+  right_ankle: right_ankle_roll_link
+weights:
+  t_weight:
+    hips: 10.0
+    chest: 0.5
+    left_shoulder: 0.5
+    left_elbow: 1.0
+    left_wrist: 1.0
+    right_shoulder: 0.5
+    right_elbow: 1.0
+    right_wrist: 1.0
+    left_hip: 0.5
+    left_knee: 1.0
+    left_ankle: 2.0
+    right_hip: 0.5
+    right_knee: 1.0
+    right_ankle: 2.0
+  r_weight:
+    hips: 2.0
+    chest: 0.5
+    left_shoulder: 0.1
+    left_elbow: 0.25
+    left_wrist: 0.15
+    right_shoulder: 0.1
+    right_elbow: 0.25
+    right_wrist: 0.15
+    left_hip: 0.2
+    left_knee: 0.5
+    left_ankle: 1.0
+    right_hip: 0.2
+    right_knee: 0.5
+    right_ankle: 1.0
+smooth_joint_filter_masks:
+  left_arm_pitch_link: 0.1
+  left_arm_roll_link: 1.0
+  left_arm_yaw_link: 0.3
+  left_thigh_roll_link: 0.1
+  left_thigh_yaw_link: 0.3
+  left_knee_link: 0.1
+  right_arm_pitch_link: 0.1
+  right_arm_roll_link: 1.0
+  right_arm_yaw_link: 0.3
+  right_thigh_roll_link: 0.1
+  right_thigh_yaw_link: 0.3
+  right_knee_link: 0.1
+feet:
+  left_contact_link: left_ankle_roll_link
+  right_contact_link: right_ankle_roll_link
+  ground_z: 0.0
+  foot_height: 0.02
+rest_offsets: {}
+retarget:
+  num_initialization_frames: 10
+  num_stabilization_frames: 5
+  apply_feet_stabilizer: true
+  feet_stabilizer:
+    ground_contact_z: 0.0
+    min_foot_clearance: 0.02
+  foot_clamp_max_lift_rate: 0.02

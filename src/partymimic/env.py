@@ -284,6 +284,16 @@ class TrackingSim:
             self._place_terrain(boxes, env_ids)
         self.obs_fresh.index_fill_(0, env_ids, True)
 
+    @property
+    def supports_collection_graph(self) -> bool:
+        """Whether the masked reset covers all state in this training environment."""
+        dr = self.spec.dr
+        return not (
+            self.eval_mode or self.pipe.stateful or self.push_enabled or self.spec.has_action_delay
+            or dr.com_mass_range is not None
+            or (not dr.static and (self.randomizer._terms or dr.solref_geoms is not None))
+        )
+
     def reset_masked(self, mask: torch.Tensor, frames: torch.Tensor | None = None):
         """reset() of the worlds where ``mask`` is true, as fixed-size masked updates of all worlds (no host-side ids, so
         it can be captured in a CUDA graph). Worlds outside the mask are left bitwise unchanged; the reset worlds get the

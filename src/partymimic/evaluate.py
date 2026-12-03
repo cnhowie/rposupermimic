@@ -116,7 +116,7 @@ def evaluate(env: TrackingSim, ck: dict, record: str | None = None) -> dict:
     ret = torch.zeros(N, device=dev)
     steps = torch.zeros(N, device=dev)
     hist = None
-    traj = {"root_p": [], "root_quat": [], "q": [], "f": [], "alive": []}
+    traj = {"root_p": [], "root_quat": [], "q": [], "qd": [], "a": [], "f": [], "alive": []}
     while not bool(env.done_eval.all()):
         S = env.state()
         o = env.observe()
@@ -127,7 +127,8 @@ def evaluate(env: TrackingSim, ck: dict, record: str | None = None) -> dict:
             from partymimic.rotations import mat_to_quat
 
             traj["root_p"].append(S[0].cpu()), traj["root_quat"].append(mat_to_quat(S[1]).cpu())
-            traj["q"].append(S[4].cpu()), traj["f"].append(env.f.cpu()), traj["alive"].append(alive.cpu())
+            traj["q"].append(S[4].cpu()), traj["qd"].append(S[5].cpu()), traj["a"].append(a.cpu())
+            traj["f"].append(env.f.cpu()), traj["alive"].append(alive.cpu())
         out = env.step(a)
         ret += torch.where(alive, out["r"], 0.0)
         steps += alive.float()

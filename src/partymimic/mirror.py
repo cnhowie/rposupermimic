@@ -10,25 +10,34 @@ from __future__ import annotations
 import torch
 
 from . import terrain
+from .dr import XiLayout
 from .robot import RobotSpec
 
 _FLIP_TYPES = ("roll", "yaw")
 _PER_JOINT = ("kp", "kd", "armature", "damping")  # per-joint scales: the partner's value, no sign
 
 
+def _partner(name: str) -> str:
+    return name.replace("left_", "@").replace("right_", "left_").replace("@", "right_")
+
+
 class Mirror:
-    def __init__(self, robot: RobotSpec, xi_slices: dict, device: str):
+    def __init__(self, robot: RobotSpec, layout: XiLayout, device: str):
         names = list(robot.joint_names)
         perm, sign = [], []
         for n in names:
-            partner = n.replace("left_", "@").replace("right_", "left_").replace("@", "right_")
-            perm.append(names.index(partner))
+            perm.append(names.index(_partner(n)))
             sign.append(-1.0 if any(f"_{t}_" in n for t in _FLIP_TYPES) else 1.0)
         self.perm = torch.tensor(perm, device=device)
         self.sign = torch.tensor(robot.mirror_sign or sign, device=device)
         self.M = torch.diag(torch.tensor([1.0, -1.0, 1.0], device=device))
-        self.xi_slices = xi_slices
-        unknown = set(xi_slices) - {"friction", "joint_offset", "com", "payload", "terrain", "solref", *_PER_JOINT}
+        self.xi_slices = layout.slices
+        self.link_perm = torch.tensor(
+            [layout.link_bodies.index(_partner(n)) for n in layout.link_bodies], device=device, dtype=torch.long,
+        )
+        unknown = set(self.xi_slices) - {
+            "friction", "joint_offset", "com", "com_mass", "link_mass", "payload", "terrain", "solref", *_PER_JOINT,
+        }
         assert not unknown, f"mirror of sim-context entries {unknown} not defined"
 
     def joints(self, x: torch.Tensor) -> torch.Tensor:
@@ -48,6 +57,9 @@ class Mirror:
         for n in _PER_JOINT:
             if n in self.xi_slices:
                 out[..., self.xi_slices[n]] = xi[..., self.xi_slices[n]][..., self.perm]
+        if "link_mass" in self.xi_slices:
+            sl = self.xi_slices["link_mass"]
+            out[..., sl] = xi[..., sl][..., self.link_perm]
         if "payload" in self.xi_slices:  # left / right wrist
             out[..., self.xi_slices["payload"]] = xi[..., self.xi_slices["payload"]].flip(-1)
         if "terrain" in self.xi_slices:
