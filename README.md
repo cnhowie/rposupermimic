@@ -133,6 +133,79 @@ position + wxyz quaternion of pelvis, torso, wrists and ankles at the current an
 squeeze / 50 N, object slip speed in m/s). The policy does not drive the fingers; close them with their own
 controller while `hold` is 1.
 
+## RPO deployment checkpoints
+
+Two self-trained RPO policies are included as single-file ONNX models in [`checkpoints/`](checkpoints): a
+whole-body SuperMimic tracking policy and an RPO-AMP omnidirectional locomotion policy. Both target the 23-DoF RPO
+with 120 N·m legs / torso and 27 N·m ankles / arms, and are validated in native CPU MuJoCo Sim2Sim
+([`tools/sim2sim/`](tools/sim2sim)).
+
+### SuperMimic tracking: `rpo_stage2_v5_wmreuse_30k.onnx`
+
+[`checkpoints/rpo_stage2_v5_wmreuse_30k.onnx`](checkpoints/rpo_stage2_v5_wmreuse_30k.onnx) +
+[`checkpoints/rpo_stage2_v5_wmreuse_30k.yaml`](checkpoints/rpo_stage2_v5_wmreuse_30k.yaml) (33 MB) is a 23-DoF
+whole-body tracking policy trained on a 59-clip RPO set (26 standing clips, 4 official display motions, a sprint
+clip, a floor-aligned supine get-up clip and 27 kneeling/crawling clips), reusing the world model of the 48k run
+(`--init_wm_only`) with a fresh policy and critic for 30,000 iterations (`--cover_clusters 24 --cover_m 8`).
+
+ONNX inputs (H = 10 history, K = 10 future frames): `proprio` [750] (per step: joint pos − default, joint vel,
+body-frame root angular velocity, projected gravity, previous action; 75-D), `root_quat_hist` [80] (robot root
+quaternion and reference root quaternion per history step), `ref_joint_pos` [276] (23 joints × frames f..f+11,
+clamped at clip end) and `ref_root` [84] (root position + wxyz quaternion for the same frames). Output: `action`
+[23], mapped as `q_target = default + 0.25 · action`. Export parity vs the PyTorch policy on CPU: max abs error
+1.7e-6.
+
+Native CPU MuJoCo Sim2Sim with **10 ms command delay** (200 Hz physics, 50 Hz policy, PD torque limits 120 / 27
+N·m; default-stand start with reference heading aligned to the initial IMU heading): **8 / 8 rollouts complete
+without falling, 0 joint-limit violations**.
+
+| Motion | Type | Survived | Height trajectory (m) | Joint median error |
+| --- | --- | ---: | --- | ---: |
+| `getup_supin2prone_mjlab` | supine get-up | 225/225 | 0.17 → 0.75 | 5.85° |
+| `kneel_single_r06` | single-knee kneel/rise | 1669/1669 | 0.75 → 0.42 → 0.75 | 1.01° |
+| `kneel_double_r06` | double-knee kneel/rise | 1975/1975 | 0.75 → 0.36 → 0.75 | 0.93° |
+| `crawl_01` | crawl/rise | 2069/2069 | 0.75 → 0.35 → 0.75 | 13.36° |
+| `official_dance0_mjlab` | official display dance 0 | 1033/1033 | 0.74 → 0.74 | 0.74° |
+| `official_dance1_mjlab` | official display dance 1 | 999/999 | 0.74 → 0.73 | 0.75° |
+| `dance1_subject3` | held-out unseen dance | 6574/6574 | 0.77 → 0.74 | 1.63° |
+| `walk2_subject4` | held-out unseen walk | 11909/11909 | 0.75 → 0.74 | 1.06° |
+
+### RPO-AMP locomotion: `rpo_amp_v1_seg8.onnx`
+
+[`checkpoints/rpo_amp_v1_seg8.onnx`](checkpoints/rpo_amp_v1_seg8.onnx) (1.1 MB) is a PPO-AMP omnidirectional
+walking/running policy (`RSL-RL 5.5.1` PPO-AMP, LSGAN discriminator, style/task interpolation 0.6, symmetry mirror
+loss 0.2) trained via MuJoCo Warp (`newton_mjwarp` backend) with 4096 environments for 5000 iterations on the
+30-clip `rpo_amp` expert motion set. Input `obs` [batch, 234] = 3-step history of the 78-D policy observation
+(base angular velocity 3, projected gravity 3, velocity command 3, joint position 23, joint velocity 23, last
+action 23); output `actions` [batch, 23]. The actor is a `[512, 256, 128]` ELU MLP with the empirical observation
+normalizer embedded in the graph (Torch vs ONNX max abs error 7.6e-6 on 256 CPU samples). Training recipe
+(direction-focused command mix `RPO_AMP_DIRECTION_MIX=1`, tight backward/strafe tracking kernel
+`RPO_AMP_DIR_TRACK_TIGHT=1`, doubled strafe sampling `RPO_AMP_STRAFE_MIX20=1`, startup self-collision fix) and
+the archived env/command/reward/export/eval files are in [`amp_locomotion/`](amp_locomotion).
+
+Frozen six-regime evaluation (128 envs per regime → 768 rollouts, default wide command ranges
+`vx -0.5..2.5`, `vy ±0.5`, `wz ±1.5`, deterministic actor): **768 / 768 survived, 15 / 15 delivery checks
+passed**.
+
+| Regime | Survived | Measured velocity | Error | Delivery line | Result |
+| --- | ---: | --- | --- | --- | :-: |
+| Slow walk (`0.25–0.95 m/s`) | 128/128 | `vx +0.595 m/s` | `RMSE_xy 0.1020` | `≤ 0.12` | ✅ |
+| Walking/jog (`1.0–1.5 m/s`) | 73/73 | `vx +1.237 m/s` | `RMSE_xy 0.0845` | `≤ 0.13` | ✅ |
+| Fast run (`1.5–2.0 m/s`) | 55/55 | `vx +1.769 m/s` | `RMSE_xy 0.1366` | `≤ 0.18` | ✅ |
+| Backward (`-0.50..-0.25 m/s`) | 128/128 | `vx -0.318 m/s` | `RMSE_xy 0.0710` | `≤ -0.23 m/s` & `≤ 0.20` | ✅ |
+| Strafe (`vy ±0.15..0.50 m/s`) | 128/128 | `vy +0.149 / -0.160 m/s` (63.6% / 66.8%) | `RMSE_xy 0.1327` | `≥ 60%` each side & `≤ 0.18` | ✅ |
+| Turn in place (`wz ±0.40..1.50 rad/s`) | 128/128 | `wz +0.499 / -0.491 rad/s` (65.4% / 66.4%) | `RMSE_wz 0.3129` | `≥ 60%` each side & `≤ 0.45` | ✅ |
+| Stand still (`0, 0, 0`) | 128/128 | ≈ 0 | `RMSE_xy 0.0242`, `RMSE_wz 0.0198` | `≤ 0.04` & `≤ 0.03` | ✅ |
+
+### Native CPU MuJoCo Sim2Sim
+
+[`tools/sim2sim/`](tools/sim2sim) is a standalone native CPU MuJoCo Sim2Sim runtime (`mujoco`, `numpy`,
+`onnxruntime`, `yaml` only): 200 Hz physics, 50 Hz policy, PD torques recomputed every physics substep, command
+delay queue in 5 ms physics substeps (0–20 ms), optional target low-pass, tilt safety stop, 50 Hz black-box logs,
+headless metrics and an interactive MuJoCo viewer (`--viewer`). The observation pipeline matches the training
+environments (5-frame Stage 2 velocity history max error 6.0e-8; 10-frame tracking history max error 3.9e-7).
+Usage and gate commands: [`tools/sim2sim/README.md`](tools/sim2sim/README.md).
+
 ## Setup
 
 Linux x86_64, an NVIDIA GPU with a CUDA 12.8 driver, and [uv](https://docs.astral.sh/uv/).

@@ -51,7 +51,7 @@ class RewardCfg:
     root_pos_std: float = 0.3
     root_ori_std: float = 0.4
     w_action_rate: float = -0.1
-    w_joint_limit: float = -2.0
+    w_joint_limit: float = -5.0
     soft_limit_factor: float = 0.9
     term_height: float = 0.25
     term_tilt: float = 0.8

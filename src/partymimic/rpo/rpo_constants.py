@@ -32,11 +32,11 @@ MOTION_DIR = os.path.join(REPO, "motions_rpo")
 
 # (joint regex, stiffness, damping, effort limit, armature, delay min, delay max)
 ACTUATORS = (
-    (r".*_thigh_(yaw|roll|pitch)_joint", 100.0, 3.3, 120.0, 0.01, 0, 2),
-    (r".*_knee_joint|torso_joint", 150.0, 5.0, 120.0, 0.01, 0, 2),
-    (r".*_ankle_(pitch|roll)_joint|.*_arm_(pitch|roll|yaw)_joint", 40.0, 2.0, 27.0, 0.01, 0, 2),
-    (r".*_elbow_pitch_joint", 30.0, 1.5, 27.0, 0.01, 0, 2),
-    (r".*_elbow_yaw_joint", 20.0, 1.0, 27.0, 0.01, 0, 2),
+    (r".*_thigh_(yaw|roll|pitch)_joint", 100.0, 3.3, 120.0, 0.01, 0, 0),
+    (r".*_knee_joint|torso_joint", 150.0, 5.0, 120.0, 0.01, 0, 0),
+    (r".*_ankle_(pitch|roll)_joint|.*_arm_(pitch|roll|yaw)_joint", 40.0, 2.0, 27.0, 0.01, 0, 0),
+    (r".*_elbow_pitch_joint", 30.0, 1.5, 27.0, 0.01, 0, 0),
+    (r".*_elbow_yaw_joint", 20.0, 1.0, 27.0, 0.01, 0, 0),
 )
 
 TRACKED_BODIES = (

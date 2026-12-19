@@ -32,6 +32,8 @@ parser.add_argument("--dr_from", type=str, default=None, help="evaluate under th
 parser.add_argument("--dr_parts", type=str, default="all", choices=["all", "dynamics", "sensing"],
                     help="with --dr_from: take only its simulator randomization or only its sensing")
 parser.add_argument("--repeats", type=int, default=1, help="rollouts per clip")
+parser.add_argument("--act_lag", type=str, default=None,
+                    help="lo,hi command lag in physics substeps for a fixed-latency stress eval ('' = off)")
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--out", type=str, default=None, help="with --ckpt: write the full result (per-clip values too) here")
 args = parser.parse_args()
@@ -158,6 +160,8 @@ def evaluate(env: TrackingSim, ck: dict, record: str | None = None) -> dict:
 
 sim_cfg = make_sim(robot)
 env = TrackingSim(sim_cfg, N, robot, motion, mdp, dev, eval_mode=True, randomize=args.dr_from is not None)
+if args.act_lag:
+    env.set_act_lag(*(int(x) for x in args.act_lag.split(",")))
 if args.ckpt:
     ck = torch.load(args.ckpt, map_location=dev)
     res = evaluate(env, ck, args.record)

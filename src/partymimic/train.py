@@ -24,6 +24,8 @@ parser.add_argument("--resume", type=str, default=None, help="last.pt of a run t
 parser.add_argument("--init", type=str, default=None,
                     help="last.pt whose world model, policy and critic start this run (fine-tuning, e.g. on a few clips); "
                          "optimizers, learning-rate control and reset statistics start fresh")
+parser.add_argument("--init_wm_only", action="store_true",
+                    help="with --init: load only the world model (policy and critic start fresh)")
 parser.add_argument("--iterations", type=int, default=12000)
 parser.add_argument("--ckpt_every", type=int, default=2000)
 parser.add_argument("--ckpt_minutes", type=float, default=0.0, help="also checkpoint every n minutes of training wall-clock")
@@ -421,6 +423,8 @@ def dr_surgery(ck: dict) -> dict:
     """--init --dr_* from a run without them (checkpoints before the static DR defaults): their xi slices (contiguous,
     after 'payload' and before 'terrain') in the world model's and the critic's input, zero weights at first; the
     policy does not see xi."""
+    if ck["wm"]["net.0.weight"].shape[1] == wm.in_dim and ck["critic"]["net.0.weight"].shape[1] == CRITIC_IN:
+        return ck
     names = [n for n in DR_SLICES if n in layout.slices]
     new = [n for n in names if not ck.get("args", {}).get(_DR_ARG[n])]
     if not new:
@@ -465,21 +469,25 @@ if args.resume:
     del ck
 elif args.init:
     ck = torch.load(args.init, map_location=dev, weights_only=False)
-    assert "critic" in ck, f"--init {args.init}: no critic (use last.pt)"
-    check_pruned(ck.get("args", {}), what=args.init)
-    ck = dr_surgery(ck)
-    try:
-        wm.load_state_dict(ck["wm"]), pi.load_state_dict(ck.get("pi_live", ck["pi"])), critic.load_state_dict(ck["critic"])
-    except RuntimeError as e:
-        skip = {"log_dir", "motion_dir", "motion_prior", "init", "resume", "iterations", "seed", "ckpt_every", "ckpt_at"}
-        diff = {k: v for k, v in ck.get("args", {}).items() if k not in skip and k in vars(args) and getattr(args, k) != v}
-        raise SystemExit(f"--init {args.init}: the networks differ from this run's ({str(e).splitlines()[0]}); "
-                         f"options of the checkpoint that differ from this run: {diff}") from e
-    pi_l.load_state_dict(ck.get("pi_live", ck["pi"]))
-    if pi_avg is not None:
-        pi_avg.module.load_state_dict(ck["pi"])
-        pi_avg.n_averaged.fill_(1)
-    print(f"--init: weights of {args.init} (it {ck['iteration']})", flush=True)
+    if args.init_wm_only:
+        wm.load_state_dict(ck["wm"])
+        print(f"--init --init_wm_only: loaded ONLY world model from {args.init} (it {ck['iteration']}); fresh policy & critic", flush=True)
+    else:
+        assert "critic" in ck, f"--init {args.init}: no critic (use last.pt)"
+        check_pruned(ck.get("args", {}), what=args.init)
+        ck = dr_surgery(ck)
+        try:
+            wm.load_state_dict(ck["wm"]), pi.load_state_dict(ck.get("pi_live", ck["pi"])), critic.load_state_dict(ck["critic"])
+        except RuntimeError as e:
+            skip = {"log_dir", "motion_dir", "motion_prior", "init", "resume", "iterations", "seed", "ckpt_every", "ckpt_at"}
+            diff = {k: v for k, v in ck.get("args", {}).items() if k not in skip and k in vars(args) and getattr(args, k) != v}
+            raise SystemExit(f"--init {args.init}: the networks differ from this run's ({str(e).splitlines()[0]}); "
+                             f"options of the checkpoint that differ from this run: {diff}") from e
+        pi_l.load_state_dict(ck.get("pi_live", ck["pi"]))
+        if pi_avg is not None:
+            pi_avg.module.load_state_dict(ck["pi"])
+            pi_avg.n_averaged.fill_(1)
+        print(f"--init: weights of {args.init} (it {ck['iteration']})", flush=True)
     del ck
 
 
@@ -501,7 +509,7 @@ _FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 FEET = [robot.tracked_bodies.index(b) for b in _FEET] if all(b in robot.tracked_bodies for b in _FEET) else []
 mdp.feet = FEET
 mdp.alpha = torch.tensor(robot.action_scale_list(), device=dev)
-mdp.legs = [j for j, n in enumerate(robot.joint_names) if any(k in n for k in ("_hip_", "_knee_", "_ankle_"))]
+mdp.legs = [j for j, n in enumerate(robot.joint_names) if any(k in n for k in ("_hip_", "_knee_", "_ankle_","_thigh_"))]
 assert args.contact_reward == 0 or FEET, "--contact_reward needs foot bodies (g1)"
 assert args.foot_stance == 0 or FEET, "--foot_stance needs foot bodies (g1)"
 motion.set_ref_contact(FEET)

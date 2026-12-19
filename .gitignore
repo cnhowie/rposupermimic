@@ -20,3 +20,8 @@ results/
 *.pdf
 # virtual environment
 .venv/
+
+# local model exports, recordings and MuJoCo logs
+/exports/
+/demos/
+MUJOCO_LOG.TXT
