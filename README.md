@@ -135,12 +135,47 @@ controller while `hold` is 1.
 
 ## RPO deployment checkpoints
 
-Two self-trained RPO policies are included as single-file ONNX models in [`checkpoints/`](checkpoints): a
-whole-body SuperMimic tracking policy and an RPO-AMP omnidirectional locomotion policy. Both target the 23-DoF RPO
-with 120 N·m legs / torso and 27 N·m ankles / arms, and are validated in native CPU MuJoCo Sim2Sim
+Self-trained RPO policies are included as single-file ONNX models in [`checkpoints/`](checkpoints). All target the
+23-DoF RPO with 120 N·m legs / torso and 27 N·m ankles / arms, and are validated in native CPU MuJoCo Sim2Sim
 ([`tools/sim2sim/`](tools/sim2sim)).
 
-### SuperMimic tracking: `rpo_stage2_v5_wmreuse_30k.onnx`
+### Unified physics V6 (current production): `rpo_amp_v6_unified.onnx` + `rpo_stage2_v6_capsule_30k.onnx`
+
+The current unified production stack pairs:
+- **RPO-AMP locomotion** [`checkpoints/rpo_amp_v6_unified.onnx`](checkpoints/rpo_amp_v6_unified.onnx) +
+  [`checkpoints/rpo_amp_v6_unified.yaml`](checkpoints/rpo_amp_v6_unified.yaml) (1.1 MB; 234-D term-major 3-frame
+  observation, 23-D raw action, no action clipping);
+- **SuperMimic whole-body tracking** [`checkpoints/rpo_stage2_v6_capsule_30k.onnx`](checkpoints/rpo_stage2_v6_capsule_30k.onnx) +
+  [`checkpoints/rpo_stage2_v6_capsule_30k.yaml`](checkpoints/rpo_stage2_v6_capsule_30k.yaml) (33 MB; 30k-step
+  capsule-physics retrain);
+- **official runtime capsule MJCF** [`src/partymimic/rpo/assets/rpo_capsule_official.xml`](src/partymimic/rpo/assets/rpo_capsule_official.xml)
+  (91 colliding geoms = 76 capsules + 14 meshes + 1 ground; `condim=4`, `friction=[0.9,0.2,0.2]`,
+  `solref=[0.001,2.0]`, official `solimp`, 8 explicit excludes) and the training capsule XML
+  [`src/partymimic/rpo/assets/rpo_capsule_v1.xml`](src/partymimic/rpo/assets/rpo_capsule_v1.xml).
+
+`tools/sim2sim/` loads the official XML and unified contact in every mode (AMP / Mimic / Hybrid, viewer and headless)
+and adds the shared-`MjData` AMP<->SuperMimic Hybrid controller (`--mode hybrid`) with stand gate, heading alignment,
+blended target handoff, phased target-rate limits (`0.25 rad/tick` stable AMP_CONTROL / `0.18 rad/tick` all other
+phases), forward command ramp (`+0.03 m/s/tick`), centralized three-axis command limits
+(`vx [-0.75, 2.0]`, `vy [-0.6, 0.6]`, `wz [-1.5, 1.5]`, including whole-command zero on non-finite input), and
+two-level safety latches. Headless acceptance and unit tests: `gate_hybrid` 2/2 rows × 11/11 checks (0/10 ms,
+10 continuous cycles each), dynamic AMP gate 14/14, and `test_hybrid_safety.py` 23/23 OK.
+
+```bash
+# interactive one-command Hybrid Viewer (needs the V6 motion files under data/rpo_stage2_v6_train/)
+.venv/bin/python tools/sim2sim/sim2sim.py --mode hybrid --viewer
+```
+
+The V6 motion files (`data/rpo_stage2_v6_train/`: five default action slots plus `manifest_v6.json`) and the full
+58-clip V6 training set are **not redistributed** in this repository; see
+[`tools/sim2sim/README.md`](tools/sim2sim/README.md) (Mode D) for the exact required paths/SHA256 and preparation
+steps. The 30k capsule retraining entry point is
+[`scripts/run_v6_capsule_30k.sh`](scripts/run_v6_capsule_30k.sh) (explicit `rpo_capsule_v1.xml`, manifest hash and
+zero-init/resume verification in `src/partymimic/train.py`).
+
+### Earlier checkpoints (preserved)
+
+#### SuperMimic tracking: `rpo_stage2_v5_wmreuse_30k.onnx`
 
 [`checkpoints/rpo_stage2_v5_wmreuse_30k.onnx`](checkpoints/rpo_stage2_v5_wmreuse_30k.onnx) +
 [`checkpoints/rpo_stage2_v5_wmreuse_30k.yaml`](checkpoints/rpo_stage2_v5_wmreuse_30k.yaml) (33 MB) is a 23-DoF
@@ -170,7 +205,7 @@ without falling, 0 joint-limit violations**.
 | `dance1_subject3` | held-out unseen dance | 6574/6574 | 0.77 → 0.74 | 1.63° |
 | `walk2_subject4` | held-out unseen walk | 11909/11909 | 0.75 → 0.74 | 1.06° |
 
-### RPO-AMP locomotion: `rpo_amp_v1_seg8.onnx`
+#### RPO-AMP locomotion: `rpo_amp_v1_seg8.onnx`
 
 [`checkpoints/rpo_amp_v1_seg8.onnx`](checkpoints/rpo_amp_v1_seg8.onnx) (1.1 MB) is a PPO-AMP omnidirectional
 walking/running policy (`RSL-RL 5.5.1` PPO-AMP, LSGAN discriminator, style/task interpolation 0.6, symmetry mirror

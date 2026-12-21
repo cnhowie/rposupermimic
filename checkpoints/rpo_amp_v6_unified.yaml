@@ -1,0 +1,166 @@
+# RPO-AMP Phase2B unified-official candidate deployment profile (model_3999).
+# Source: roboparty_train seg15_unified_official_p2b model_3999.pt (200 iters from seg12 model_3800).
+# Training flags: V4 direction-mix/tight/strafe20/v2-smooth/v3-cadence/V4-bw-turn/V4-stand10 + unified physics + contact DR.
+# Evaluation/gates: GPU gate15 15/15 + standing jitter totalRMS 0.0032; CPU official naturalness + turn hard gate 4/4; dynamic 14/14 survived & response all reached.
+# Unified official contact physics: condim=4, friction=[0.9,0.2,0.2], solref=[0.001,2.0], priority=0.
+# Source: roboparty_train V4 (seg12_v4_stand10, best node model_3800.pt):
+#   - base V4_BW_TURN=1: backward cadence 0.18-0.30 s + lin_vel_z_l2 -0.75 +
+#     double-airborne -1.0 + action_rate_l2 -0.015; turn lin_vel_z_l2 -1.0;
+#   - V4_STAND10=1 single-variable: normal rel_standing_envs 0.02 -> 0.10
+#     (all-env standing ratio targeted ~1% -> ~5%; logged metric mean 0.0497 in training);
+#   - v2/v3 smoothness and direction mix retained as in training.
+# Unified official contact physics: condim=4, friction=[0.9,0.2,0.2], solref=[0.001,2.0], priority=0.
+# Observation/action/joint-order/PD/timing identical to seg8/v3 profiles:
+#   3-frame term-major history (234-D obs) -> 23-D raw action, q_target = default + 0.25*action.
+# Action clipping: none.
+mode: amp
+model_path: rpo_amp_v6_unified.onnx
+control_frequency_hz: 50
+physics_dt: 0.005
+decimation: 4
+action_scale: 0.25
+clip_actions: null
+reset_fill_slots: true
+frame_stacks: [3]
+obs_stack_order: term_major
+initial_root_height_m: 0.75
+# Official unified capsule contact baseline (Phase 2A/2B).
+contact_condim: 4
+contact_friction: [0.9, 0.2, 0.2]
+contact_solref: [0.001, 2.0]
+contact_priority: 0
+
+onnx:
+  input_name: obs
+  input_dim: 234
+  output_name: actions
+  output_dim: 23
+
+observation_fields:
+  - name: base_ang_vel
+    source: base_ang_vel
+    size: 3
+  - name: projected_gravity
+    source: projected_gravity
+    size: 3
+  - name: velocity_commands
+    source: command
+    size: 3
+  - name: joint_pos
+    source: joint_pos
+    size: 23
+  - name: joint_vel
+    source: joint_vel
+    size: 23
+  - name: actions
+    source: actions
+    size: 23
+
+# Exactly roboparty.py RPO_JOINT_ORDER (interleaved left/right legacy order).
+joint_names:
+  - left_thigh_yaw_joint
+  - right_thigh_yaw_joint
+  - torso_joint
+  - left_thigh_roll_joint
+  - right_thigh_roll_joint
+  - left_arm_pitch_joint
+  - right_arm_pitch_joint
+  - left_thigh_pitch_joint
+  - right_thigh_pitch_joint
+  - left_arm_roll_joint
+  - right_arm_roll_joint
+  - left_knee_joint
+  - right_knee_joint
+  - left_arm_yaw_joint
+  - right_arm_yaw_joint
+  - left_ankle_pitch_joint
+  - right_ankle_pitch_joint
+  - left_elbow_pitch_joint
+  - right_elbow_pitch_joint
+  - left_ankle_roll_joint
+  - right_ankle_roll_joint
+  - left_elbow_yaw_joint
+  - right_elbow_yaw_joint
+
+# RPO_CFG init_state pos z = 0.75 and joint_pos in RPO_JOINT_ORDER.
+default_joint_pos:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.18
+  - 0.18
+  - -0.1
+  - -0.1
+  - 0.06
+  - -0.06
+  - 0.3
+  - 0.3
+  - 0.0
+  - 0.0
+  - -0.2
+  - -0.2
+  - 0.78
+  - 0.78
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+
+# RPO_CFG actuator stiffness (thigh 100, knee/torso 150, ankle/arm 40, elbow pitch 30, elbow yaw 20).
+joint_stiffness:
+  - 100.0
+  - 100.0
+  - 150.0
+  - 100.0
+  - 100.0
+  - 40.0
+  - 40.0
+  - 100.0
+  - 100.0
+  - 40.0
+  - 40.0
+  - 150.0
+  - 150.0
+  - 40.0
+  - 40.0
+  - 40.0
+  - 40.0
+  - 30.0
+  - 30.0
+  - 40.0
+  - 40.0
+  - 20.0
+  - 20.0
+
+# RPO_CFG actuator damping (thigh 3.3, knee/torso 5.0, ankle/arm 2.0, elbow pitch 1.5, elbow yaw 1.0).
+joint_damping:
+  - 3.3
+  - 3.3
+  - 5.0
+  - 3.3
+  - 3.3
+  - 2.0
+  - 2.0
+  - 3.3
+  - 3.3
+  - 2.0
+  - 2.0
+  - 5.0
+  - 5.0
+  - 2.0
+  - 2.0
+  - 2.0
+  - 2.0
+  - 1.5
+  - 1.5
+  - 2.0
+  - 2.0
+  - 1.0
+  - 1.0
+
+# RPO_CFG joint_effort_limit: legs (thigh/knee/torso) 120 N*m, feet/shoulders/arms 27 N*m.
+effort_limits:
+  legs: 120.0
+  ankles_arms: 27.0

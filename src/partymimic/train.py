@@ -6,17 +6,118 @@ from __future__ import annotations
 import argparse
 import copy
 import dataclasses
+import hashlib
 import json
 import math
 import os
+import re
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ON = argparse.BooleanOptionalAction
+RESUME_VERIFICATION = None  # set by the explicit --resume metadata gate (rpo_xml + manifest_sha256)
+
+
+def _startup_verify(log_dir, robot, env, motion, args):
+    """Write startup XML/DR/init/telemetry contract verification; raise if capsule contract fails."""
+    import collections
+    import mujoco
+    import numpy as np
+    m = env.sim.mj_model
+    all_phys = [g for g in range(m.ngeom) if m.geom_contype[g] or m.geom_conaffinity[g]]
+    all_names = [m.geom(g).name for g in all_phys]
+    phys = [g for g in all_phys if m.geom(g).name.startswith("robot/")]
+    names = [m.geom(g).name for g in phys]
+    terrain_excluded = [n for n in all_names if n not in set(names)]
+    caps = [g for g in phys if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_CAPSULE]
+    meshes = [g for g in phys if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH]
+    foot_suffixes = ["left_ankle_roll_link_collision_0", "right_ankle_roll_link_collision_0"]
+    foot_priority = {}
+    for suf in foot_suffixes:
+        matches = [g for g, n in zip(phys, names) if n.endswith(suf)]
+        foot_priority[suf] = int(m.geom_priority[matches[0]]) if len(matches) == 1 else -1
+    priority_counts = {str(int(k)): int(v) for k, v in zip(*np.unique(m.geom_priority[phys], return_counts=True))}
+    condim_counts = {str(int(k)): int(v) for k, v in zip(*np.unique(m.geom_condim[phys], return_counts=True))}
+    friction_counts = {str(k): int(v) for k, v in collections.Counter(
+        tuple(float(x) for x in np.round(m.geom_friction[g], 6)) for g in phys).items()}
+    solrefs = sorted({tuple(float(x) for x in np.round(m.geom_solref[g], 6)) for g in phys})
+    solimps = sorted({tuple(float(x) for x in np.round(m.geom_solimp[g], 6)) for g in phys})
+    regex_fr = robot.dr.friction_geoms
+    regex_sol = robot.dr.solref_geoms
+    matched_fr = [n for n in names if regex_fr is None or re.fullmatch(regex_fr, n)]
+    matched_sol = [n for n in names if regex_sol is None or re.fullmatch(regex_sol, n)]
+    selected_name = Path(robot.mjcf_path).name
+    is_capsule = selected_name == "rpo_capsule_v1.xml"
+    manifest_path = Path(args.motion_dir or robot.motion_dir) / "manifest_v6.json"
+    manifest_sha = _sha256_file(manifest_path) if manifest_path.is_file() else None
+    expected_manifest = "53276aad7f93b842e8cf77c3718a3ca94c226e3ec6e4f0b1d1e3bb552a010860"
+    wpd = env.sim.wp_data
+    result = {
+        "selected_xml": robot.mjcf_path, "selected_xml_name": selected_name,
+        "selected_xml_sha256": _sha256_file(robot.mjcf_path),
+        "selection_source": "--rpo_xml" if args.rpo_xml else ("env PARTYMIMIC_RPO_XML" if os.environ.get("PARTYMIMIC_RPO_XML") else "default"),
+        "num_envs": int(args.num_envs), "physical_colliders": len(phys),
+        "capsule_colliders": len(caps), "mesh_colliders": len(meshes), "total_geoms_scene": int(m.ngeom),
+        "non_robot_colliders_excluded": terrain_excluded,
+        "foot_priority": foot_priority, "priority_counts": priority_counts,
+        "condim_counts": condim_counts, "friction_counts": friction_counts,
+        "solref_unique": solrefs, "solimp_unique": solimps,
+        "dr_friction_regex": regex_fr, "dr_friction_matched": len(matched_fr),
+        "dr_solref_regex": regex_sol, "dr_solref_matched": len(matched_sol),
+        "dr_regex_unmatched": [n for n in names if n not in set(matched_fr) or n not in set(matched_sol)],
+        "nconmax_cfg": int(env.sim.cfg.nconmax), "naconmax_warp": int(wpd.naconmax),
+        "nconmax_times_envs": int(env.sim.cfg.nconmax) * int(args.num_envs),
+        "njmax_cfg": int(env.sim.cfg.njmax), "njmax_warp": int(wpd.njmax),
+        "motion_dir": str(args.motion_dir or robot.motion_dir), "motion_clips": len(motion.names),
+        "motion_frames": int(motion.num_frames), "manifest_v6_path": str(manifest_path),
+        "manifest_v6_sha256": manifest_sha, "manifest_v6_expected_sha256": expected_manifest,
+        "manifest_v6_sha_ok": bool(manifest_sha == expected_manifest),
+        "resume": args.resume, "init": args.init, "init_wm_only": bool(args.init_wm_only),
+        "fresh_zero_init": bool(args.resume is None and args.init is None),
+        "resume_verification": RESUME_VERIFICATION,
+    }
+    checks = {
+        "dr_friction_all_physical": len(matched_fr) == len(phys),
+        "dr_solref_all_physical": len(matched_sol) == len(phys),
+        "foot_priority_1_both": all(v == 1 for v in foot_priority.values()) and priority_counts.get("1") == 2,
+        "all_condim_4": set(condim_counts) == {"4"},
+    }
+    if args.resume:
+        checks["resume_metadata_verified"] = bool(RESUME_VERIFICATION and RESUME_VERIFICATION.get("verified"))
+    else:
+        checks["fresh_zero_init"] = result["fresh_zero_init"]
+    if is_capsule:
+        checks.update({
+            "physical_90": len(phys) == 90, "capsule_76": len(caps) == 76, "mesh_14": len(meshes) == 14,
+            "dr_friction_matched_90": len(matched_fr) == 90, "dr_solref_matched_90": len(matched_sol) == 90,
+            "capsule_friction_76_mesh_friction_14": friction_counts == {
+                "(1.0, 0.005, 0.0001)": 76, "(0.9, 0.2, 0.2)": 14},
+            "solref_0001_2": solrefs == [(0.001, 2.0)],
+            "solimp_expected": solimps == [(0.9, 0.95, 0.001, 0.5, 2.0)],
+            "nconmax_64": int(env.sim.cfg.nconmax) == 64,
+            "naconmax_64x_envs": int(wpd.naconmax) == 64 * int(args.num_envs),
+            "njmax_768": int(env.sim.cfg.njmax) == 768 and int(wpd.njmax) == 768,
+            "motion_58_v6_manifest": result["motion_clips"] == 58 and result["manifest_v6_sha_ok"],
+        })
+    else:
+        checks.update({"selected_rpo_box": selected_name == "rpo_box.xml"})
+    result["checks"] = {k: bool(v) for k, v in checks.items()}
+    result["all_checks_ok"] = bool(all(result["checks"].values()))
+    out = Path(args.log_dir) / "startup_verification.json"
+    out.write_text(json.dumps(result, indent=2) + "\n")
+    print("startup_verification: " + json.dumps(result, sort_keys=True), flush=True)
+    if is_capsule and not result["all_checks_ok"]:
+        raise SystemExit(f"capsule startup verification failed: {[k for k, v in result['checks'].items() if not v]}")
+    return result
+
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--robot", type=str, default="g1mj", help="robot package under partymimic/ (g1mj, rp1, g1)")
+parser.add_argument("--rpo_xml", type=str, default=None,
+                    help="explicit RPO MJCF XML: path or filename under src/partymimic/rpo/assets "
+                         "(e.g. rpo_capsule_v1.xml or rpo_box.xml); default rpo_box.xml; env PARTYMIMIC_RPO_XML is also honored")
 parser.add_argument("--motion_dir", type=str, default=None, help="defaults to the robot's motion directory")
 parser.add_argument("--log_dir", type=str, default=os.path.join(REPO, "logs", "run"))
 parser.add_argument("--seed", type=int, default=0)
@@ -214,6 +315,18 @@ parser.add_argument("--terrain_soft", type=float, default=0.0,
                     help="edge width (m) of the boxes in the height scan (sigmoid edges: gradients of the scan in x, y "
                          "and heading through the world model); 0: hard edges. Contacts and rewards use the hard boxes")
 args = parser.parse_args()
+if args.rpo_xml:
+    _cand = Path(args.rpo_xml).expanduser()
+    if not _cand.is_absolute():
+        if _cand.exists():
+            _cand = _cand.resolve()
+        else:
+            _cand = (Path(REPO) / "src" / "partymimic" / "rpo" / "assets" / args.rpo_xml).resolve()
+    else:
+        _cand = _cand.resolve()
+    if not _cand.is_file():
+        parser.error(f"--rpo_xml not found: {args.rpo_xml} (resolved {_cand})")
+    os.environ["PARTYMIMIC_RPO_XML"] = str(_cand)
 if args.kp_skip is None:
     args.kp_skip = args.interface == "sparse5"
 if args.kp_aux is None:
@@ -252,6 +365,15 @@ dev = "cuda:0"
 ldev = "cuda:1" if args.pipeline else dev  # the policy learner's GPU
 os.makedirs(args.log_dir, exist_ok=True)
 robot = get_robot(args.robot)
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+print(f"rpo_xml: selected={robot.mjcf_path} sha256={_sha256_file(robot.mjcf_path)} "
+      f"source={'--rpo_xml' if args.rpo_xml else ('env PARTYMIMIC_RPO_XML' if os.environ.get('PARTYMIMIC_RPO_XML') else 'default')}",
+      flush=True)
 if args.dr_solref is None and robot.dr.solref_geoms is None:
     args.dr_solref = "0.01,0.03"
 json.dump(vars(args), open(os.path.join(args.log_dir, "args.json"), "w"), indent=2)
@@ -447,6 +569,33 @@ if args.resume:
     # needs the full training state: last.pt. "pi" is the Polyak average with --pi_ema (what evaluation uses), so the
     # live policy comes from "pi_live" and the average from "pi_avg"
     ck = torch.load(args.resume, map_location=dev, weights_only=False)
+    _current_xml = Path(robot.mjcf_path).name
+    _manifest_path = Path(args.motion_dir or robot.motion_dir) / "manifest_v6.json"
+    _current_manifest = _sha256_file(_manifest_path) if _manifest_path.is_file() else None
+    _ck_xml = ck.get("rpo_xml")
+    _ck_manifest = ck.get("manifest_sha256")
+    _errors = []
+    if _ck_xml != _current_xml:
+        _errors.append(f"rpo_xml mismatch: checkpoint={_ck_xml!r} current={_current_xml!r}")
+    if "manifest_sha256" not in ck:
+        _errors.append("checkpoint missing manifest_sha256 metadata")
+    elif _ck_manifest != _current_manifest:
+        _errors.append(f"manifest_sha256 mismatch: checkpoint={_ck_manifest!r} current={_current_manifest!r}")
+    if _current_xml == "rpo_capsule_v1.xml" and _current_manifest is None:
+        _errors.append("current V6 manifest_v6.json missing for capsule resume")
+    if _errors:
+        msg = "--resume rejected: " + "; ".join(_errors)
+        print(msg, flush=True)
+        raise SystemExit(msg)
+    RESUME_VERIFICATION = {
+        "verified": True, "checkpoint": str(args.resume), "start_iteration": int(ck.get("iteration", -1)),
+        "checkpoint_rpo_xml": _ck_xml, "current_rpo_xml": _current_xml,
+        "checkpoint_manifest_sha256": _ck_manifest, "current_manifest_sha256": _current_manifest,
+        "manifest_path": str(_manifest_path),
+    }
+    Path(args.log_dir).mkdir(parents=True, exist_ok=True)
+    Path(args.log_dir, "resume_verification.json").write_text(json.dumps(RESUME_VERIFICATION, indent=2) + "\n")
+    print("resume_verification: " + json.dumps(RESUME_VERIFICATION, sort_keys=True), flush=True)
     assert "opt_pi" in ck, f"--resume {args.resume}: no optimizer state (use last.pt)"
     check_pruned(ck.get("args", {}), what=args.resume)
     wm.load_state_dict(ck["wm"]), pi.load_state_dict(ck.get("pi_live", ck["pi"])), critic.load_state_dict(ck["critic"])
@@ -490,6 +639,10 @@ elif args.init:
         print(f"--init: weights of {args.init} (it {ck['iteration']})", flush=True)
     del ck
 
+
+if not args.resume and not args.init:
+    print("zero_init: world model, policy, critic, optimizers start from scratch (no --init/--resume/--init_wm_only)", flush=True)
+    Path(args.log_dir, "fresh_init.json").write_text(json.dumps({"fresh_zero_init": True, "resume": args.resume, "init": args.init, "init_wm_only": bool(args.init_wm_only)}, indent=2) + "\n")
 
 # per-component floors on the error normalization (pos, rot, lin vel, ang vel, q, qd increments)
 ERR_FLOOR = torch.cat((torch.full((3,), 3e-3), torch.full((3,), 5e-3), torch.full((3,), 2e-2), torch.full((3,), 5e-2),
@@ -963,7 +1116,15 @@ motion.goal = torch.compile(motion.goal)
 env = TrackingSim(sim_cfg, args.num_envs, robot, motion, mdp, dev, gamma=args.gamma, fail_reset=args.fail_reset,
                   div_k=args.div_k, div_tau=args.div_tau)
 env.set_act_lag(*ACT_LAG)
+STARTUP_VERIFY = _startup_verify(args.log_dir, robot, env, motion, args)
 CKPT_AT = {int(x) for x in args.ckpt_at.split(",") if x}
+SMOKE_TELEMETRY = os.environ.get("PM_SMOKE_TELEMETRY")  # optional JSONL per-iteration contact/capacity/memory telemetry
+if SMOKE_TELEMETRY:
+    _tp = Path(SMOKE_TELEMETRY)
+    _tp.parent.mkdir(parents=True, exist_ok=True)
+    if not args.resume or not _tp.exists():
+        _tp.write_text("")
+    print(f"smoke_telemetry: {SMOKE_TELEMETRY} ({'append' if args.resume else 'fresh'})", flush=True)
 PROFILE = os.environ.get("PM_PROFILE") == "1"  # time the physics substep and the phases of an iteration
 PROF_T = {"collect": 0.0, "wm": 0.0, "pi": 0.0, "n": 0}
 if PROFILE:
@@ -1321,6 +1482,47 @@ LOG_EXTRA = "pi_lr" in open(log_path).readline()  # lr = base LR; pi_lr = policy
 LOG_SKIP = "wm_skip" in open(log_path).readline()
 LOG_VSAT = "v_sat" in open(log_path).readline()
 LOG_ALLOC = "al_ent" in open(log_path).readline()
+
+
+def _smoke_telemetry(it, t0):
+    import numpy as np
+    torch.cuda.synchronize(dev)
+    wpd = env.sim.wp_data
+    nacon = int(wpd.nacon.numpy()[0])
+    ncollision = int(wpd.ncollision.numpy()[0])
+    nefc = wpd.nefc.numpy()
+    overflow = wpd.overflow.numpy()
+    if nacon > 0:
+        wids = wpd.contact.worldid.numpy()[:nacon]
+        cts = np.bincount(wids, minlength=args.num_envs)
+        world_cmax = int(cts.max()); world_cmean = float(cts.mean()); world_cp99 = float(np.percentile(cts, 99))
+        active_sum = int(cts.sum())
+    else:
+        world_cmax = world_cmean = world_cp99 = active_sum = 0
+    qpos = wpd.qpos.numpy(); qvel = wpd.qvel.numpy()
+    qfinite = bool(np.isfinite(qpos).all() and np.isfinite(qvel).all())
+    ov_vals, ov_counts = np.unique(overflow, return_counts=True)
+    row = {
+        "iteration": int(it + 1), "wall_s": float(time.time() - t0),
+        "nacon": nacon, "naconmax": int(wpd.naconmax), "per_world_contacts_max": world_cmax,
+        "per_world_contacts_mean": world_cmean, "per_world_contacts_p99": world_cp99,
+        "active_contact_world_sum": active_sum, "ncollision": ncollision,
+        "nefc_max": int(nefc.max()), "nefc_p99": float(np.percentile(nefc, 99)),
+        "nefc_p999": float(np.percentile(nefc, 99.9)), "njmax": int(wpd.njmax),
+        "overflow_any": bool(overflow.any()),
+        "overflow_counts": {str(int(v)): int(c) for v, c in zip(ov_vals, ov_counts)},
+        "sim_qpos_qvel_finite": qfinite,
+        "nonfinite_policy_updates": int(NONFINITE.item()),
+        "wm_skips": int(WM_SKIP.item()), "v_skips": int(V_SKIP.item()),
+        "torch_mem_alloc_gb": round(torch.cuda.memory_allocated(dev) / 2**30, 4),
+        "torch_mem_reserved_gb": round(torch.cuda.memory_reserved(dev) / 2**30, 4),
+        "torch_max_alloc_gb": round(torch.cuda.max_memory_allocated(dev) / 2**30, 4),
+        "torch_max_reserved_gb": round(torch.cuda.max_memory_reserved(dev) / 2**30, 4),
+    }
+    with open(SMOKE_TELEMETRY, "a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
 # periodic checkpoints hold only the deployed policy (what the evaluators read) and are written by one background writer
 # (a failed write is re-raised in the training loop or at the end, at most 2 queued); last.pt is written at the end
 CKPT_POOL, CKPT_PENDING = ThreadPoolExecutor(max_workers=1), []
@@ -1334,6 +1536,27 @@ def ckpt_wait(drain=False):
 def _save_atomic(obj, path):
     torch.save(obj, path + ".tmp")
     os.replace(path + ".tmp", path)
+
+
+def _save_full_last_atomic(it):
+    """Build the complete training-state checkpoint and atomically replace last.pt (synchronous)."""
+    ck = {"wm": wm.state_dict(), "pi": pi_avg.module.state_dict() if pi_avg is not None else pi_l.state_dict(),
+          "pi_live": pi_l.state_dict(), "critic": critic.state_dict(),
+          "opt_wm": opt_wm.state_dict(), "opt_pi": opt_pi.state_dict(), "opt_v": opt_v.state_dict(),
+          "iteration": it + 1, "wall_time": time.time() - t_start, "sim_steps": sim_steps, "args": vars(args),
+          "pi_avg": pi_avg.state_dict() if pi_avg is not None else None,
+          "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+          "rpo_xml": (STARTUP_VERIFY or {}).get("selected_xml_name") or Path(robot.mjcf_path).name,
+          "manifest_sha256": (STARTUP_VERIFY or {}).get("manifest_v6_sha256")}  # fmt: skip
+    ck["ctrl"] = {"decay_at": DECAY_AT[0],
+                   "env_bins": {"bin_G": env.bin_G.cpu(), "bin_fail": env.bin_fail.cpu(), "bin_w_avg": env.bin_w_avg.cpu()}}  # fmt: skip
+    if ALLOC is not None:
+        ck["ctrl"]["alloc"] = ALLOC.state_dict()
+    last = os.path.join(args.log_dir, "last.pt")
+    torch.save(ck, last + ".tmp")
+    os.replace(last + ".tmp", last)
+    print(f"ckpt: full last.pt saved atomically at iteration {it + 1}", flush=True)
+    return ck
 
 
 t_start = time.time() - wall_offset
@@ -1375,6 +1598,8 @@ for it in range(start_it, args.iterations):
     if args.pipeline:
         PIPE.recv_pi()
     collect(n, stats)
+    if SMOKE_TELEMETRY:
+        _smoke_telemetry(it, t_start)
     if PROFILE:
         torch.cuda.synchronize()
         PROF_T["collect"] += time.perf_counter() - _t
@@ -1457,7 +1682,8 @@ for it in range(start_it, args.iterations):
     if timed:
         next_ckpt_s += args.ckpt_minutes * 60
     final_ck = it + 1 == args.iterations or out_of_time
-    if not final_ck and ((it + 1) % args.ckpt_every == 0 or timed or it + 1 in CKPT_AT):
+    periodic_ck = (it + 1) % args.ckpt_every == 0
+    if not final_ck and (periodic_ck or timed or it + 1 in CKPT_AT):
         sd = pi_avg.module.state_dict() if pi_avg is not None else pi_l.state_dict()
         small = {"pi": {k: v.detach().to("cpu", copy=True) for k, v in sd.items()}, "iteration": it + 1,
                  "wall_time": time.time() - t_start, "sim_steps": sim_steps, "args": vars(args),
@@ -1465,24 +1691,14 @@ for it in range(start_it, args.iterations):
         path = os.path.join(args.log_dir, f"ckpt_{it + 1:06d}.pt")
         ckpt_wait()
         CKPT_PENDING.append(CKPT_POOL.submit(_save_atomic, small, path))
-    elif (it + 1) % args.ckpt_every == 0 or it + 1 == args.iterations or timed or out_of_time:
-        ck = {"wm": wm.state_dict(), "pi": pi_avg.module.state_dict() if pi_avg is not None else pi_l.state_dict(), "pi_live": pi_l.state_dict(), "critic": critic.state_dict(),
-              "opt_wm": opt_wm.state_dict(),
-              "opt_pi": opt_pi.state_dict(), "opt_v": opt_v.state_dict(), "iteration": it + 1,
-              "wall_time": time.time() - t_start, "sim_steps": sim_steps, "args": vars(args),
-              "pi_avg": pi_avg.state_dict() if pi_avg is not None else None,
-              "saved_at": time.strftime("%Y-%m-%d %H:%M:%S")}  # fmt: skip
-        ck["ctrl"] = {"decay_at": DECAY_AT[0],
-                      "env_bins": {"bin_G": env.bin_G.cpu(), "bin_fail": env.bin_fail.cpu(), "bin_w_avg": env.bin_w_avg.cpu()}}  # fmt: skip
-        if ALLOC is not None:
-            ck["ctrl"]["alloc"] = ALLOC.state_dict()
-        last = os.path.join(args.log_dir, "last.pt")
-        torch.save(ck, last + ".tmp")
-        os.replace(last + ".tmp", last)
+    elif periodic_ck or it + 1 == args.iterations or timed or out_of_time:
+        ck = _save_full_last_atomic(it)
         small = {k: ck[k] for k in ("pi", "pi_live", "wm", "iteration", "wall_time", "sim_steps", "args", "saved_at")}
         path = os.path.join(args.log_dir, f"ckpt_{it + 1:06d}.pt")
         torch.save(small, path + ".tmp")
         os.replace(path + ".tmp", path)
+    if periodic_ck and not final_ck:
+        _save_full_last_atomic(it)
     if out_of_time:
         print(f"time budget of {args.max_hours} h reached at it {it + 1}", flush=True)
         break

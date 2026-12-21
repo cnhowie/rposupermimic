@@ -26,7 +26,25 @@ from partymimic.motion import load_npz
 from partymimic.robot import RobotSpec
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
-MJCF_PATH = os.path.join(ASSETS, "rpo_box.xml")
+_DEFAULT_MJCF_PATH = os.path.abspath(os.path.join(ASSETS, "rpo_box.xml"))
+_ENV_MJCF_PATH = os.environ.get("PARTYMIMIC_RPO_XML")
+
+
+def _resolve_mjcf_path() -> str:
+    """Explicit RPO MJCF selection: PARTYMIMIC_RPO_XML (absolute, cwd-relative or assets filename); default rpo_box.xml."""
+    if not _ENV_MJCF_PATH:
+        return _DEFAULT_MJCF_PATH
+    raw = os.path.expanduser(_ENV_MJCF_PATH)
+    if os.path.isabs(raw) or os.path.exists(raw):
+        cand = os.path.abspath(raw)
+    else:
+        cand = os.path.abspath(os.path.join(ASSETS, raw))
+    if not os.path.isfile(cand):
+        raise FileNotFoundError(f"PARTYMIMIC_RPO_XML not found: {_ENV_MJCF_PATH!r} (resolved {cand})")
+    return cand
+
+
+MJCF_PATH = _resolve_mjcf_path()
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 MOTION_DIR = os.path.join(REPO, "motions_rpo")
 
